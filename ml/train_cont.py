@@ -64,46 +64,74 @@ def main():
     epochs = int(sys.argv[2]) if len(sys.argv) > 2 else 30
     out = sys.argv[3] if len(sys.argv) > 3 else 'tx_cont.pt'
     files = [l.strip() for l in open(src) if l.strip()] if src.endswith('.txt') else [src]
-    per = []
+    # Preallocate instead of np.concatenate over a list of every file: the
+    # list-then-concat pattern peaks at 2x the dataset (~6GB) and OOM-killed
+    # the 934k-row run on a 16GB box.
+    paths, counts = [], []
     for fp in files:
-        d = np.load(fp, allow_pickle=True)
-        if len(d['X']) == 0:
-            continue
         try:
+            d = np.load(fp, allow_pickle=True)
+            nrows = len(d['X'])
             wc = np.load(fp + '.cont.npz', allow_pickle=True)['WC']
         except OSError:
             print('NO CONTCAR, skip', fp, flush=True)
             continue
-        if len(wc) != len(d['X']):
+        if nrows == 0 or len(wc) != nrows:
             print('LEN MISMATCH, skip', fp, flush=True)
             continue
-        per.append((d['X'], wc, d['JMP'], d['MSK'], d['ERR']))
-    print('files=%d/%d' % (len(per), len(files)), flush=True)
+        paths.append(fp)
+        counts.append(nrows)
+    print('files=%d/%d' % (len(paths), len(files)), flush=True)
     # FILE-split val (never random windows: stride-1 neighbours are
     # near-duplicates, random split leaks train into val).
-    order = np.arange(len(per))
+    order = np.arange(len(paths))
     rng = np.random.RandomState(7)
     rng.shuffle(order)
-    nvf = max(1, len(per) // 10)
+    nvf = max(1, len(paths) // 10)
     vset, tset = set(order[:nvf].tolist()), set(order[nvf:].tolist())
     if not tset:
         tset = set(order.tolist())
-    Tr = [per[j] for j in sorted(tset)]
-    Va = [per[j] for j in sorted(vset)]
-    X = np.concatenate([a[0] for a in Tr])
-    W = np.concatenate([a[1] for a in Tr])
-    JMP = np.concatenate([a[2] for a in Tr])
-    MSK = np.concatenate([a[3] for a in Tr])
-    ERR = np.concatenate([a[4] for a in Tr])
-    Xv = np.concatenate([a[0] for a in Va])
-    Wv = np.concatenate([a[1] for a in Va])
-    JMPv = np.concatenate([a[2] for a in Va])
-    MSKv = np.concatenate([a[3] for a in Va])
-    ERRv = np.concatenate([a[4] for a in Va])
+
+    def _pack(idxlist):
+        out = []
+        for tag, ii in idxlist:
+            idx = sorted(ii)
+            n = sum(counts[j] for j in idx)
+            Xa = np.empty((n, HIST, NFEAT), dtype=np.float32)
+            Wa = np.empty((n, FUT, 3), dtype=np.float32)
+            Ja = np.empty((n, FUT), dtype=np.int64)
+            Ma = np.empty((n, FUT), dtype=np.int64)
+            Ea = np.empty((n, 6), dtype=np.float32)
+            off = 0
+            for j in idx:
+                d = np.load(paths[j], allow_pickle=True)
+                k = len(d['X'])
+                Xa[off:off + k] = d['X']
+                off += k
+                del d
+            off = 0
+            for j in idx:
+                wc = np.load(paths[j] + '.cont.npz', allow_pickle=True)['WC']
+                d = np.load(paths[j], allow_pickle=True)
+                k = len(d['X'])
+                Wa[off:off + k] = wc
+                Ja[off:off + k] = d['JMP']
+                Ma[off:off + k] = d['MSK']
+                Ea[off:off + k] = d['ERR']
+                off += k
+                del wc, d
+            out.append((Xa, Wa, Ja, Ma, Ea))
+        return out
+
+    Tr = _pack([('tr', tset)])[0]
+    Va = _pack([('va', vset)])[0]
+    X, W, JMP, MSK, ERR = Tr
+    Xv, Wv, JMPv, MSKv, ERRv = Va
     N = len(X)
-    print('rows=%d train=%d val=%d valfiles=%d' % (N + len(Xv), N, len(Xv), len(Va)), flush=True)
+    print('rows=%d train=%d val=%d valfiles=%d' % (N + len(Xv), N, len(Xv), len(vset)),
+          flush=True)
     dev = 'cpu'
-    torch.set_num_threads(4)
+    torch.set_num_threads(8)
     net = ContAR().to(dev)
     opt = torch.optim.Adam(net.parameters(), lr=3e-4)
     bce = nn.BCEWithLogitsLoss(reduction='none')
@@ -142,7 +170,7 @@ def main():
         return loss, werr
 
     best = 1e18
-    B = 128
+    B = 512
     Dtr = (X, W, JMP, MSK, ERR)
     Dva = (Xv, Wv, JMPv, MSKv, ERRv)
     ti = np.arange(N)

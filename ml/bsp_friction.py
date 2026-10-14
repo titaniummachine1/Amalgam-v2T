@@ -18,20 +18,22 @@ LUMP_SURFEDGES = 14
 LUMP_TEXINFO = 6
 
 
-def read_lump(bsp, name):
-    """lump_layout entries are flat tuples of strings; find the one whose last
-    field names the lump, then read it via the parsed lump objects."""
-    for entry in bsp.lump_layout:
-        if entry[-1] == name:
-            l = entry[-2]
-            fo = getattr(l, 'fileofs', None)
-            fl = getattr(l, 'filelen', None)
-            if fo is None or fl is None or fl == 0 or fo < 0:
-                return None
-            with open(bsp.filename, 'rb') as fh:
-                fh.seek(fo)
-                return fh.read(fl)
-    return None
+def read_lump_raw(path, idx):
+    """Read a lump straight from the VBSP header directory (lump 13 = SURF)."""
+    with open(path, 'rb') as fh:
+        hdr = fh.read(8)
+        if hdr[:4] != b'VBSP':
+            raise ValueError('not VBSP: %r' % hdr[:4])
+        ver = struct.unpack('<i', hdr[4:8])[0]
+        numlumps = struct.unpack('<i', fh.read(4))[0]
+        lumpinfo = struct.unpack('<%di' % (numlumps * 2), fh.read(numlumps * 8))
+        if idx >= numlumps:
+            return None
+        fo, fl = lumpinfo[idx * 2], lumpinfo[idx * 2 + 1]
+        if fl == 0 or fo < 0:
+            return None
+        fh.seek(fo)
+        return fh.read(fl)
 
 
 def main():

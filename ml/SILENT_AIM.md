@@ -130,6 +130,29 @@ Build: `cargo build --release --bin cli --target x86_64-pc-windows-gnu --offline
   (holdout 74.1 / 77.1% vs 74.3 / 77.3%) with slightly fewer false alarms at the 0.3% setting (0.14 vs 0.17%);
   kept as the more principled reference for the Rust port.
 
+## Combat motion statistics and empirical legit model (2026-11-09, `va_combat_stats.py`)
+
+Combat ticks (+-11 around hitscan damage, damage tick +-2 excluded), 4 train demos, ~62k ticks. Spline residual
+(closest point +-0.5 tick), degrees:
+
+| mouse speed (deg/tick) | along: median / std / p99 | across: median / std / p99 |
+|---|---|---|
+| 0-0.25 | 0.02 / 0.07 / 0.29 | 0.00 / 0.05 / 0.14 |
+| 1-2 | 0.10 / 0.26 / 1.12 | 0.10 / 0.16 / 0.59 |
+| 2-4 | 0.20 / 0.54 / 2.30 | 0.13 / 0.19 / 0.71 |
+| 6-10 | 0.68 / 1.77 / 6.49 | 0.19 / 0.30 / 1.30 |
+| >= 10 | 1.06 / 3.12 / 12.7 | 0.26 / 0.53 / 2.50 |
+
+Along-motion error grows with speed (timing slop), across-motion stays small: leaving the line sideways is what is
+unnatural. Acceleration median / p99 (deg/tick^2): 0.0 / 0.7 still, 0.8 / 3.9 at 1-2, 4.7 / 19.6 at 6-10.
+
+Tested: replacing the Student-t legit model by empirical combat densities (8 speed bins, Pareto tail beyond p99),
+in along/across, horizontal/vertical, and along/across split by motion orientation. Holdout:
+Student-t 74.1 / 77.1% caught at 0.1 / 0.3% (false 0.07 / 0.14%); best empirical 72.1 / 75.1% (false 0.07 / 0.24%).
+Empirical gains on 1 deg snaps (+3) and hit fakes (+1.4) but loses 5 deg snaps (-8) and doubles false alarms at
+0.3%. Horizontal/vertical axes are worse than along/across (the motion direction is the right basis).
+Kept: Student-t along/across with combat scales (`H0_MODE='t'`); empirical code stays as an option (`--emp=`).
+
 ## Harm principle (Rust, 2026-11-09)
 
 Only shots that DAMAGED another player can prosecute. A miss can still defend (negative evidence), but its

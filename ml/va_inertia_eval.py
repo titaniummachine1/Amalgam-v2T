@@ -36,9 +36,13 @@ def main(argv):
     if '--combat' in argv:
         T.SCALE_SOURCE = 'combat'
         IN.COMBAT = True
-    print('legit-noise and inertia reference: %s ticks' % T.SCALE_SOURCE)
+    basis = None
+    for a in argv:
+        if a.startswith('--emp='):
+            basis = a.split('=', 1)[1]
+    print('legit-noise and inertia reference: %s ticks; H0: %s' % (T.SCALE_SOURCE, ('empirical/' + basis) if basis else 'student-t'))
     for a in argv[1:]:
-        if a.startswith('--traj=') or a.startswith('--amb=') or a.startswith('--twarp=') or a == '--combat':
+        if a.startswith('--traj=') or a.startswith('--amb=') or a.startswith('--twarp=') or a == '--combat' or a.startswith('--emp='):
             continue
         if a == '--train':
             cur = tr
@@ -52,6 +56,11 @@ def main(argv):
     trd = [T.load_demo(c, e) for c, e in tr]
     hod = [T.load_demo(c, e) for c, e in ho]
     S = T.scales_from(trd[0])
+    if basis:
+        T.EMP_BASIS = basis
+        T.EMP = T.emp_from(trd)
+        T.H0_MODE = 'emp'
+        print('empirical combat densities built for %d (speed bin, orientation) cells' % len(T.EMP))
     pop = IN.population(trd)
     print('population median |acceleration| (deg/tick^2) per regime: %s' % ', '.join('%d: %.3f' % kv for kv in sorted(pop.items())))
     allr = []

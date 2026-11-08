@@ -163,9 +163,95 @@ def record(d, a, v, t_imp, c0):
         for zo in Z_OFF:
             hy, hp = v2.head_angles(pa, (pv[0], pv[1], pv[2] + zo - 68.0))
             hv.append(v2.tan(vp.wrap(hy - ty), hp - tp, tp))
+        p_, n_ = sd.get(c - 1), sd.get(c + 1)
+        spd = vp.gc_err(p_[0], p_[1], n_[0], n_[1]) / 2.0 if p_ and n_ else 0.0
         out.append((e[0] * uh[0] + e[1] * uh[1], e[0] * nh[0] + e[1] * nh[1], dfb, reg, e, hv,
-                    getattr(d, 'inertia', {}).get(a, 1.0)))
+                    getattr(d, 'inertia', {}).get(a, 1.0), spd, uh))
     return out or None
+
+
+EMP_BASIS = 'motion'    # 'motion' = along/across, 'axis' = horizontal/vertical, 'motion_orient' = along/across
+                        # with separate densities for mostly-horizontal and mostly-vertical mouse motion
+
+
+def emp_channels(e, uh, ep, en):
+    """-> (x1, x2, orient) for the chosen basis."""
+    if EMP_BASIS == 'axis':
+        return e[0], e[1], 0
+    orient = 1 if (EMP_BASIS == 'motion_orient' and abs(uh[1]) > 0.5) else 0
+    return ep, en, orient
+
+
+# ---------------------------------------------------------------- empirical combat H0 (H0_MODE = 'emp')
+H0_MODE = 't'
+EMP = None
+EMP_BINS = [(0, 0.25), (0.25, 0.5), (0.5, 1), (1, 2), (2, 4), (4, 6), (6, 10), (10, 1e9)]
+
+
+class EmpDensity(object):
+    """Density of |x| from samples: log-spaced histogram body + Pareto tail beyond p99 (Hill estimate)."""
+
+    def __init__(self, xs, nb=25):
+        xs = sorted(abs(x) for x in xs)
+        self.n = len(xs)
+        self.lo, self.hi = 1e-3, 90.0
+        self.edges = [0.0] + [self.lo * (self.hi / self.lo) ** (i / (nb - 1.0)) for i in range(nb)]
+        cnt = [0.5] * (len(self.edges) - 1)
+        for x in xs:
+            k = bisect.bisect_right(self.edges, x) - 1
+            cnt[min(max(k, 0), len(cnt) - 1)] += 1
+        tot = sum(cnt)
+        self.logf = [math.log(cnt[i] / (tot * max(1e-9, self.edges[i + 1] - self.edges[i]))) for i in range(len(cnt))]
+        k99 = int(self.n * 0.99)
+        self.xt = max(1e-3, xs[k99]) if self.n else 1.0
+        top = [x for x in xs[k99:] if x > self.xt]
+        self.alpha = (len(top) / sum(math.log(x / self.xt) for x in top)) if top else 3.0
+        self.alpha = min(8.0, max(1.0, self.alpha))
+        self.ftail = math.log(0.01) + math.log(self.alpha / self.xt)      # density at xt for the tail
+
+    def logpdf(self, x):
+        x = abs(x)
+        if x > self.xt:
+            return self.ftail - (self.alpha + 1.0) * math.log(x / self.xt)
+        k = bisect.bisect_right(self.edges, x) - 1
+        return self.logf[min(max(k, 0), len(self.logf) - 1)]
+
+
+def emp_from(demos):
+    """Combat-tick residual densities (along, across) per speed bin, same counterfactual as the detector."""
+    al, ac = defaultdict(list), defaultdict(list)
+    for d in demos:
+        dmg = hitscan_damage_ticks(d)
+        for a, sd in d.ser.items():
+            for t in combat_ticks(d, a, dmg):
+                r = L.resid(sd, t)
+                p_, n_ = sd.get(t - 1), sd.get(t + 1)
+                if r is None or p_ is None or n_ is None:
+                    continue
+                e, uh, nh = r[0], r[1], r[2]
+                v = vp.gc_err(p_[0], p_[1], n_[0], n_[1]) / 2.0
+                b = next(i for i, (lo, hi) in enumerate(EMP_BINS) if lo <= v < hi)
+                x1, x2, o = emp_channels(e, uh, e[0] * uh[0] + e[1] * uh[1], e[0] * nh[0] + e[1] * nh[1])
+                al[(b, o)].append(x1)
+                ac[(b, o)].append(x2)
+    out = {}
+    for o in (0, 1):
+        for b in range(len(EMP_BINS)):
+            # thin bins borrow from neighbouring speed bins (and the other orientation) so every cell is usable
+            sa, sc = list(al[(b, o)]), list(ac[(b, o)])
+            for bb in (b - 1, b + 1):
+                if len(sa) < 300 and 0 <= bb < len(EMP_BINS):
+                    sa += al[(bb, o)]
+                    sc += ac[(bb, o)]
+            if len(sa) < 300:
+                sa += al[(b, 1 - o)]
+                sc += ac[(b, 1 - o)]
+            if not sa:
+                continue
+            da, dc = EmpDensity(sa), EmpDensity(sc)
+            med = sorted(abs(x) for x in sa)[len(sa) // 2]
+            out[(b, o)] = (da, dc, max(0.05, med))
+    return out
 
 
 def inject(d, a, v, t_imp, c0, point, sigma, rng):
@@ -240,9 +326,16 @@ def llr_rec(rec, th, S, cls):
     for item in rec:
         ep, en, dfb, reg, e, hv = item[:6]
         kin = (item[6] ** GAMMA) if (len(item) > 6 and GAMMA) else 1.0     # personal inertia (va_inertia)
-        sp = math.hypot(max(floor, kappa * S[reg][0] * kin), wfb * dfb)
-        sn = math.hypot(max(floor, kappa * S[reg][1] * kin), wfb * dfb)
-        l0 = logt(ep, sp, nu, c0) + logt(en, sn, nu, c0)
+        if H0_MODE == 'emp' and EMP is not None and len(item) > 8:
+            b = next(i for i, (lo, hi) in enumerate(EMP_BINS) if lo <= item[7] < hi)
+            x1, x2, o = emp_channels(e, item[8], ep, en)
+            da, dc, med = EMP.get((b, o)) or EMP.get((b, 0))
+            k = kin * math.hypot(1.0, wfb * dfb / med)                       # trust + inertia widen the density
+            l0 = da.logpdf(x1 / k) + dc.logpdf(x2 / k) - 2.0 * math.log(k) - 2.0 * math.log(2.0)
+        else:
+            sp = math.hypot(max(floor, kappa * S[reg][0] * kin), wfb * dfb)
+            sn = math.hypot(max(floor, kappa * S[reg][1] * kin), wfb * dfb)
+            l0 = logt(ep, sp, nu, c0) + logt(en, sn, nu, c0)
         terms = []
         for k in range(3):
             s2 = sg[k] * sg[k]

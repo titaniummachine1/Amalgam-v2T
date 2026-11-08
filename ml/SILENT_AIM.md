@@ -105,6 +105,38 @@ Build: `cargo build --release --bin cli --target x86_64-pc-windows-gnu --offline
   G >= max(model threshold 6.41, min_cheater_G); between 2.35 and that it is "suspicious (needs manual review)".
   A cheater snapping on 5% of hits in a 17-min demo scored G = 7.2: suspicious at the default floor, convicted at 6.41.
 
+## Projectiles: perfect-silent check (`va_proj.py`, 2026-11-09)
+
+A projectile aimbot (and pSilent) can fire along an angle the recorded eye angles never show. So instead of
+looking for a snap, reconstruct the view angle that LAUNCHED the projectile and compare it with the recorded view.
+
+* Data: demo-analysis algorithm `projectiles_to_csv` -> `dataset/projectiles/<demo>.csv` (spawn tick, launch
+  velocity `m_vInitialVelocity`, spawn origin, owner handle, pipe type; plus every player's view on that tick).
+* Fire setup ported from Amalgam `SDK::GetProjectileFireSetup` (SDK.cpp:908) and ProjectileSimulation.cpp:94-149:
+  rocket spawn = shoot pos + f*23.5 + r*(12 | -12 flipped | 0 centerfire) + u*(-3 | +8 ducked), aimed at
+  eye + f*2000 or the trace hit if beyond the 0.1 cutoff; grenade pipe = view angle, velocity f*speed + u*200 +-10.
+* Only projectiles that HIT another player (path within 70 hu of the victim at the hurt tick); rocket jumps and
+  self-damage are ignored. Stickies (pipe type 1/2) are excluded. Beggar's Bazooka spread: on hold.
+* Legit tolerance (what a demo cannot tell us): wall distance 200-2000, crouch-transition eye height, flip/centerfire
+  offset, and the firing command anywhere on the recorded path t-2..t (command batching).
+
+Legit hits (11 MGE demos): rockets n=1051 median 0.07 deg, p99 0.36, max 2.19 (all > 1 deg are mid-flick);
+grenade pipes n=297 median 0.41 (their +-10 unit spread), max 2.14. No perfect-silent projectile seen.
+
+Simulated perfect silent (launch direction rotated, recorded view untouched), threshold = worst legit + 0.3 deg:
+
+| snap | 3 deg | 5 deg | 10 deg |
+|---|---|---|---|
+| rockets | 3% | 27% | 88% |
+| grenade pipes | 69% | 85% | 95% |
+
+Rockets are weak only because the wall distance is unknown without the map: the convergence point can bend the
+direction by several degrees. Fix: trace against the map (`demo-analysis/src/simulation/collision.rs` loads .bsp),
+needs `mge_training_v8_beta4b.bsp` (not on disk after the reinstall). Latency: the shooter's command and the
+projectile share one tick, so ping does not shift them (only batching, covered by t-2..t). Ping matters for WHERE
+an aimbot would aim (target predicted from ~latency+interp earlier, Amalgam AimbotProjectile.cpp:1615): next step is
+the aimed-at-predicted-intercept term with the latency searched over a window (e.g. 0-50 ticks), best fit kept.
+
 ## Open items
 
 1. The real offset between the fire event and the recorded override is not measured (window +-2 ticks covers it;

@@ -35,6 +35,7 @@ LO = [1.2, 0.4, 0.01, 0.0, 0.1, 0.3, 0.5, -3.0, -3.0, 0.1, 0.3, 0.5, -3.0, -3.0,
 HI = [8.0, 3.0, 0.30, 1.5, 1.5, 4.0, 6.0, 3.0, 3.0, 1.5, 4.0, 6.0, 3.0, 3.0, 2.0, 90.0]
 THETA0 = [2.5, 1.0, 0.03, 0.5, 0.4, 1.5, 1.5, 3.0, 3.0, 0.4, 1.5, 1.5, 3.0, 3.0, -4.0, 40.0]
 CLASSES = (0,)          # 0 = hitscan-like (damage lands within 2 ticks of the shot); (0, 1) adds projectiles
+GAMMA = 0.0             # personal-inertia exponent on the legit-noise scale (0 = off; set by va_inertia_eval.py)
 
 
 # ---------------------------------------------------------------- data
@@ -135,7 +136,8 @@ def record(d, a, v, t_imp, c0):
         for zo in Z_OFF:
             hy, hp = v2.head_angles(pa, (pv[0], pv[1], pv[2] + zo - 68.0))
             hv.append(v2.tan(vp.wrap(hy - ty), hp - tp, tp))
-        out.append((e[0] * uh[0] + e[1] * uh[1], e[0] * nh[0] + e[1] * nh[1], dfb, reg, e, hv))
+        out.append((e[0] * uh[0] + e[1] * uh[1], e[0] * nh[0] + e[1] * nh[1], dfb, reg, e, hv,
+                    getattr(d, 'inertia', {}).get(a, 1.0)))
     return out or None
 
 
@@ -208,9 +210,11 @@ def llr_rec(rec, th, S, cls):
     gen_R = th[15]
     gen_term = lwn[3] - math.log(math.pi * gen_R * gen_R)
     best = -1e18
-    for (ep, en, dfb, reg, e, hv) in rec:
-        sp = math.hypot(max(floor, kappa * S[reg][0]), wfb * dfb)
-        sn = math.hypot(max(floor, kappa * S[reg][1]), wfb * dfb)
+    for item in rec:
+        ep, en, dfb, reg, e, hv = item[:6]
+        kin = (item[6] ** GAMMA) if (len(item) > 6 and GAMMA) else 1.0     # personal inertia (va_inertia)
+        sp = math.hypot(max(floor, kappa * S[reg][0] * kin), wfb * dfb)
+        sn = math.hypot(max(floor, kappa * S[reg][1] * kin), wfb * dfb)
         l0 = logt(ep, sp, nu, c0) + logt(en, sn, nu, c0)
         terms = []
         for k in range(3):

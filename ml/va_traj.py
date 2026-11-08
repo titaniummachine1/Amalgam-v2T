@@ -70,6 +70,107 @@ def interp_poly(sd, c, order, half):
     return ref[0] + sy, max(-89.0, min(89.0, sp))
 
 
+def spline_weights(order, half, sub=4):
+    """Weights of the minimum-'order'-derivative-energy path (order 2 = min acceleration = cubic spline,
+    order 3 = min jerk = quintic spline) through the ticks +-1..+-half, evaluated at the gap tick 0.
+    The path is discretised at `sub` points per tick; solved once via the KKT system for unit inputs."""
+    key = ('s', order, half, sub)
+    if key in _W:
+        return _W[key]
+    offs = [o for o in range(-half, half + 1) if o != 0]
+    N = 2 * half * sub + 1                              # fine samples, index of tick o = (o + half) * sub
+    idx = {o: (o + half) * sub for o in offs}
+    # difference operator rows of the given order on the fine grid
+    coef = {2: [1.0, -2.0, 1.0], 3: [-1.0, 3.0, -3.0, 1.0]}[order]
+    rows = []
+    for i in range(N - len(coef) + 1):
+        r = [0.0] * N
+        for k, cf in enumerate(coef):
+            r[i + k] = cf
+        rows.append(r)
+    H = [[sum(rw[a] * rw[b] for rw in rows) for b in range(N)] for a in range(N)]   # D^T D
+    M = len(offs)
+    K = [[0.0] * (N + M) for _ in range(N + M)]
+    for a in range(N):
+        for b in range(N):
+            K[a][b] = 2.0 * H[a][b]
+    for j, o in enumerate(offs):
+        K[idx[o]][N + j] = 1.0
+        K[N + j][idx[o]] = 1.0
+    B = [[0.0] * M for _ in range(N + M)]
+    for j in range(M):
+        B[N + j][j] = 1.0                              # x(tick o_j) = unit input j
+    X = _solve(K, B)
+    w = [X[half * sub][j] for j in range(M)]           # fine index of tick 0
+    _W[key] = (offs, w)
+    return _W[key]
+
+
+def smooth_weights(order, half, lam, sub=4):
+    """Smoothing spline: minimise lam * energy(order) + sum_j (x(o_j) - y_j)^2 on the fine grid; the gap tick 0
+    is not a data point. Linear in y -> weights at tick 0."""
+    key = ('ss', order, half, lam, sub)
+    if key in _W:
+        return _W[key]
+    offs = [o for o in range(-half, half + 1) if o != 0]
+    N = 2 * half * sub + 1
+    coef = {2: [1.0, -2.0, 1.0], 3: [-1.0, 3.0, -3.0, 1.0]}[order]
+    H = [[0.0] * N for _ in range(N)]
+    for i in range(N - len(coef) + 1):
+        for a, ca in enumerate(coef):
+            for b, cb in enumerate(coef):
+                H[i + a][i + b] += lam * ca * cb * (sub ** (2 * order - 1))   # scale energy to tick units
+    for o in offs:
+        k = (o + half) * sub
+        H[k][k] += 1.0
+    B = [[0.0] * len(offs) for _ in range(N)]
+    for j, o in enumerate(offs):
+        B[(o + half) * sub][j] = 1.0
+    X = _solve(H, B)
+    w = [X[half * sub][j] for j in range(len(offs))]
+    _W[key] = (offs, w)
+    _W[key + ('full',)] = X           # weights for every sub-tick sample (time-warp / closest point)
+    return _W[key]
+
+
+def smooth_path(sd, c, order, half, lam, ks, sub=4):
+    """Spline path samples at sub-tick offsets k/sub around the gap tick c (k in ks). -> list of (yaw, pitch)."""
+    smooth_weights(order, half, lam, sub)
+    offs = _W[('ss', order, half, lam, sub)][0]
+    X = _W[('ss', order, half, lam, sub, 'full')]
+    ref = sd.get(c - 1)
+    if ref is None:
+        return None
+    vals = []
+    for o in offs:
+        a = sd.get(c + o)
+        if a is None:
+            return None
+        vals.append((vp.wrap(a[0] - ref[0]), a[1]))
+    out = []
+    for k in ks:
+        row = X[half * sub + k]
+        sy = sum(row[j] * vals[j][0] for j in range(len(offs)))
+        sp = sum(row[j] * vals[j][1] for j in range(len(offs)))
+        out.append((ref[0] + sy, max(-89.0, min(89.0, sp))))
+    return out
+
+
+def interp_spline(sd, c, order, half, lam=None):
+    offs, w = spline_weights(order, half) if lam is None else smooth_weights(order, half, lam)
+    ref = sd.get(c - 1)
+    if ref is None:
+        return None
+    sy = sp = 0.0
+    for o, wj in zip(offs, w):
+        a = sd.get(c + o)
+        if a is None:
+            return None
+        sy += wj * vp.wrap(a[0] - ref[0])
+        sp += wj * a[1]
+    return ref[0] + sy, max(-89.0, min(89.0, sp))
+
+
 def interp_damped(sd, c):
     pre1, pre3, post1, post3 = sd.get(c - 1), sd.get(c - 3), sd.get(c + 1), sd.get(c + 3)
     if None in (pre1, pre3, post1, post3):
@@ -82,6 +183,11 @@ def interp_damped(sd, c):
 def estimator(name):
     if name == 'damped':
         return lambda sd, c: interp_damped(sd, c)
+    if name.startswith('acc') or name.startswith('jerk'):      # acc_3 = min-acceleration spline +-3, jerk_4 ...
+        parts = name.split('_')                                 # acc_4_0.1 = smoothing spline, lambda 0.1
+        kind, h = parts[0], int(parts[1])
+        lam = float(parts[2]) if len(parts) > 2 else None
+        return lambda sd, c: interp_spline(sd, c, 2 if kind == 'acc' else 3, h, lam)
     o, h = name[4:].split('_')
     return lambda sd, c: interp_poly(sd, c, int(o), int(h))
 
@@ -97,7 +203,12 @@ def main(argv):
     for a, ts in reset.items():
         for t in ts:
             near[a].update(range(t - vs.GUARD, t + vs.GUARD + 1))
-    names = ['damped'] + ['poly%d_%d' % (o, h) for o in (1, 2, 3) for h in (2, 3, 4, 6)]
+    if '--splines' in argv:
+        argv = [a for a in argv if a != '--splines']
+        names = ['poly2_3', 'acc_2', 'jerk_3'] + ['%s_%d_%g' % (k, h, l) for k in ('acc', 'jerk') for h in (3, 4)
+                                                  for l in (0.03, 0.3, 3.0)]
+    else:
+        names = ['damped'] + ['poly%d_%d' % (o, h) for o in (1, 2, 3) for h in (2, 3, 4, 6)]
     # common tick set: all estimators must be defined (needs +-6 neighbours)
     ticks = []
     for sid, sd in ser.items():

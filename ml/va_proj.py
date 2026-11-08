@@ -75,9 +75,11 @@ def parse(path):
         rd = csv.reader(f)
         next(rd)
         for r in rd:
-            if len(r) < 5:
+            if len(r) < 6:
                 continue
-            tick, ent, cls, views, props = int(r[0]), int(r[1]), r[2], r[3], ','.join(r[4:])
+            tick, ent, cls = int(r[0]), int(r[1]), r[2]
+            removed = int(r[3]) if r[3] else None
+            views, props = r[4], ','.join(r[5:])
             pv = {}
             for kv in props.split(' | '):
                 if '=' in kv:
@@ -92,8 +94,91 @@ def parse(path):
                 if len(parts) >= 8:
                     vw[int(e)] = (int(parts[0]), float(parts[1]), float(parts[2]),
                                   (float(parts[3]), float(parts[4]), float(parts[5])), parts[6], int(parts[7]))
+            pv['_removed'] = removed
             rows.append((tick, ent, cls, vw, pv))
     return rows
+
+
+# ---------------------------------------------------------------- map from rocket impacts
+CELL = 32.0
+
+
+def impact_point(pv, tick):
+    """Where a rocket exploded: straight flight from its spawn origin until the entity was deleted."""
+    vel = vec_of(pv, 'DT_TFBaseRocket.m_vInitialVelocity')
+    org0 = vec_of(pv, 'DT_TFBaseRocket.m_vecOrigin')
+    rm = pv.get('_removed')
+    if vel is None or org0 is None or rm is None or rm <= tick:
+        return None
+    dt = (rm - tick - 0.5) / 66.67
+    return (org0[0] + vel[0] * dt, org0[1] + vel[1] * dt, org0[2] + vel[2] * dt)
+
+
+def build_impact_grid(bases):
+    """World-surface samples = rocket impacts not on a player, pooled over all demos of the map."""
+    import va_silent2 as v2
+    grid = defaultdict(list)
+    n = 0
+    for base in bases:
+        rows = parse(r'%s\projectiles\%s.csv' % (ROOT, base))
+        pos = v2.load_pos(r'%s\csv\%s.csv' % (ROOT, base))
+        for tick, ent, cls, vw, pv in rows:
+            if cls != 'CTFProjectile_Rocket':
+                continue
+            E = impact_point(pv, tick)
+            if E is None or (pv['_removed'] - tick) < 3:
+                continue
+            rm = pv['_removed']
+            on_player = False
+            for sid, pm in pos.items():
+                q = pm.get(rm) or pm.get(rm - 1)
+                if q and abs(q[0] - E[0]) < 40 and abs(q[1] - E[1]) < 40 and -10 < E[2] - q[2] < 95:
+                    on_player = True
+                    break
+            if on_player:
+                continue
+            grid[(int(E[0] // CELL), int(E[1] // CELL), int(E[2] // CELL))].append(E)
+            n += 1
+    return grid, n
+
+
+def near_surface(grid, P, r=20.0):
+    cx, cy, cz = int(P[0] // CELL), int(P[1] // CELL), int(P[2] // CELL)
+    for dx in (-1, 0, 1):
+        for dy in (-1, 0, 1):
+            for dz in (-1, 0, 1):
+                for q in grid.get((cx + dx, cy + dy, cz + dz), ()):
+                    if (q[0] - P[0]) ** 2 + (q[1] - P[1]) ** 2 + (q[2] - P[2]) ** 2 < r * r:
+                        return True
+    return False
+
+
+def trace_view(grid, pos, eye, yaw, pitch, tick, shooter):
+    """Distance at which the recorded view ray first meets a sampled world surface or another player's body,
+    or None if nothing sampled is met before 2000 units (unknown)."""
+    f, _, _ = vecs(yaw, pitch)
+    bodies = []
+    for sid, pm in pos.items():
+        if sid == shooter:
+            continue
+        q = pm.get(tick)
+        if q:
+            bodies.append(q)
+    D = 16.0
+    while D <= 2000.0:
+        P = (eye[0] + f[0] * D, eye[1] + f[1] * D, eye[2] + f[2] * D)
+        for q in bodies:
+            if abs(q[0] - P[0]) < 24 and abs(q[1] - P[1]) < 24 and 0 <= P[2] - q[2] <= 82:
+                return D
+        if near_surface(grid, P, TRACE_R):
+            return D
+        D += TRACE_STEP
+    return None
+
+
+TRACE_R = 8.0          # a grazing ray must not 'hit' floor samples it only passes over
+TRACE_STEP = 4.0
+BAND = 0.25            # +- relative tolerance on the traced convergence distance
 
 
 def vec_of(pv, *keys):
@@ -190,6 +275,14 @@ def analyse(base):
         if hit is None:
             continue
         stand = EYE.get(pclass, 68.0)
+        # convergence distance from the impact-sampled map: trace the recorded view ray
+        D_est = trace_view(GRID, pos, eye, yaw, pitch, tick, sid) if (kind == 'rocket' and GRID) else None
+        if D_est is None:
+            D_lo, D_hi, only2000 = 200.0, 2000.0, False         # unknown: anything the game allows
+        elif D_est < 200.0:
+            D_lo, D_hi, only2000 = 2000.0, 2000.0, True         # trace fraction below the 0.1 cutoff -> 2000
+        else:
+            D_lo, D_hi, only2000 = max(200.0, D_est * (1 - BAND)), min(2000.0, D_est * (1 + BAND)), False
 
         def legit_min(target):
             """Smallest launch-angle mismatch any legit configuration can explain, for launch angles `target`."""
@@ -206,14 +299,19 @@ def analyse(base):
                         for eh in (45.0, (45.0 + stand) / 2.0, stand):
                             e3 = (org[0], org[1], org[2] + eh)
                             fn = lambda D: (lambda a: vp.gc_err(a[0], a[1], target[0], target[1]))(ang_of(rocket_dir(e3, ry, rp, Y, Z, D)))
-                            lo, hi = math.log(200.0), math.log(2000.0)
-                            for _ in range(14):                  # golden-section on log D
-                                m1, m2 = lo + 0.382 * (hi - lo), lo + 0.618 * (hi - lo)
-                                if fn(math.exp(m1)) < fn(math.exp(m2)):
-                                    hi = m2
-                                else:
-                                    lo = m1
-                            e = min(fn(math.exp((lo + hi) / 2)), fn(2000.0), fn(200.0))
+                            if only2000:
+                                e = fn(2000.0)
+                            else:
+                                lo, hi = math.log(D_lo), math.log(D_hi)
+                                for _ in range(14):              # golden-section on log D
+                                    m1, m2 = lo + 0.382 * (hi - lo), lo + 0.618 * (hi - lo)
+                                    if fn(math.exp(m1)) < fn(math.exp(m2)):
+                                        hi = m2
+                                    else:
+                                        lo = m1
+                                e = min(fn(math.exp((lo + hi) / 2)), fn(D_lo), fn(D_hi))
+                                if D_est is None:
+                                    e = min(e, fn(2000.0))
                             if e < best:
                                 best = e
             return best
@@ -227,12 +325,19 @@ def analyse(base):
             for dd in SIM_DEG:
                 rot = (tgt[0] + dd * math.cos(phi) / max(0.2, math.cos(math.radians(tgt[1]))), tgt[1] + dd * math.sin(phi))
                 sims[dd] = legit_min(rot)
-        out.append((kind, sid, tick, best, pitch, best_fixed, hit, speed, sims))
+        out.append((kind, sid, tick, best, pitch, best_fixed, hit, speed, sims, D_est))
     return out
 
 
+GRID = None
+
+
 def main(argv):
+    global GRID
     argv = [a for a in argv if not a.startswith('--')]
+    if '--nomap' not in sys.argv:
+        GRID, n = build_impact_grid(argv)
+        print('impact-sampled map: %d world impact points in %d cells' % (n, len(GRID)), flush=True)
     allr = []
     for base in argv:
         r = analyse(base)
@@ -283,6 +388,13 @@ def main(argv):
                 for dd in SIM_DEG:
                     cells.append('%g deg: %5.1f%%' % (dd, 100.0 * sum(1 for x in simr if x[9][dd] > t) / len(simr)))
                 print('  threshold %-16s %.2f deg -> caught  %s' % (nm, t, '  '.join(cells)))
+            if kind == 'rocket':
+                t = thr['max legit + 0.3']
+                for lab, sub in (('convergence known from map', [x for x in simr if x[10] is not None]),
+                                 ('convergence unknown', [x for x in simr if x[10] is None])):
+                    if sub:
+                        print('    %-28s n=%4d  ' % (lab, len(sub)) + '  '.join(
+                            '%g deg: %5.1f%%' % (dd, 100.0 * sum(1 for x in sub if x[9][dd] > t) / len(sub)) for dd in SIM_DEG))
             for lo, hi, nm in ((0, 2, 'mouse < 2 deg/tick'), (2, 999, 'mouse >= 2 deg/tick')):
                 sub = [x for x in simr if lo <= x[8] < hi]
                 t = thr['max legit + 0.3']

@@ -105,6 +105,25 @@ Build: `cargo build --release --bin cli --target x86_64-pc-windows-gnu --offline
   G >= max(model threshold 6.41, min_cheater_G); between 2.35 and that it is "suspicious (needs manual review)".
   A cheater snapping on 5% of hits in a 17-min demo scored G = 7.2: suspicious at the default floor, convicted at 6.41.
 
+## Refinement 2026-11-09: spline path, closest point, personal inertia (Python, not yet in Rust)
+
+* Counterfactual = smoothing spline (min-acceleration energy, +-3 ticks, lambda 0.3, 4 samples per tick)
+  instead of the 2nd-order polynomial. Interpolating (exact) splines were WORSE (they chase quantisation noise);
+  the smoothing spline beats the polynomial in the tails (still p99 0.80 -> 0.58 deg, medium 2.15 -> 1.98).
+* Closest point: the residual is measured to the nearest point of the spline path within +-0.5 tick of the shot,
+  so legit sub-tick command timing stops counting as deviation (`--traj=acc_3_0.3 --twarp=0.5`).
+* Personal inertia (`va_inertia.py`): each player's own median angular acceleration per speed regime relative to the
+  population (p10 0.70, p50 0.90, p90 3.0 over 35 player-demos); legit-noise scale x ratio^0.5.
+* Paired 60% fake test, thresholds from train shots, 3 HOLDOUT demos (19,589 shots), v3 parameters (not retuned):
+
+| setting 0.1% / 0.3% | caught | false alarms | 1 deg snap | 5 deg snap |
+|---|---|---|---|---|
+| poly2 (shipped in Rust) | 70.0 / 74.6% | 0.05 / 0.20% | 12.3% | 76.4% |
+| spline | 71.4 / 75.3% | 0.06 / 0.25% | 12.8% | 78.3% |
+| spline + closest point 0.5 + inertia 0.5 | **74.3 / 77.3%** | 0.07 / **0.17%** | **16.7%** | **82.0%** |
+
+  Next: retune with SPSA for the new model, port to Rust (`silent_aim_llr.rs`), re-export the model.
+
 ## Projectiles: perfect-silent check (`va_proj.py`, 2026-11-09)
 
 A projectile aimbot (and pSilent) can fire along an angle the recorded eye angles never show. So instead of

@@ -37,7 +37,8 @@ def _arg(name, default):
     return default
 
 
-TRAJ = _arg('traj', 'poly2_3')       # trajectory model: damped | poly<order>_<half>
+TRAJ = _arg('traj', 'poly2_3')       # trajectory model: damped | poly<order>_<half> | acc_<half>_<lambda> (smoothing spline)
+TWARP = float(_arg('twarp', '0'))    # closest point on the spline within +-TWARP ticks (0 = exactly at the shot tick)
 AMB = _arg('amb', 'dfb')             # trust measure: dfb (past/future disagreement) | rough | both | none
 USE_FB = AMB != 'none'
 # Explicit "snapped straight back" term. OFF by default: measured 2026-11-08 it LOWERED power
@@ -112,6 +113,17 @@ def resid(sd, c):
             return None
         ty, tp = pt
     cur = sd[c]
+    if TWARP and TRAJ.count('_') == 2:
+        # closest point of the smoothing-spline path within +-TWARP ticks of the shot tick (sub-tick timing jitter)
+        kind, h, lam = TRAJ.split('_')
+        ks = list(range(-int(TWARP * 4), int(TWARP * 4) + 1))
+        path = va_traj.smooth_path(sd, c, 2 if kind == 'acc' else 3, int(h), float(lam), ks)
+        if path:
+            best_d = None
+            for py_, pp_ in path:
+                dd = vp.gc_err(cur[0], cur[1], py_, pp_)
+                if best_d is None or dd < best_d:
+                    best_d, ty, tp = dd, py_, pp_
     e = v2.tan(vp.wrap(cur[0] - ty), cur[1] - tp, tp)
     u = v2.tan(vp.wrap(post1[0] - pre1[0]) / 2.0, (post1[1] - pre1[1]) / 2.0, tp)
     un = math.hypot(*u)

@@ -1,0 +1,15 @@
+{
+  "_note": "SPSA on paired 60%% fake mix (va_tune2.py), shuffled 70/30 shot split",
+  "nu": 4.62911345978883,
+  "kappa": 0.9825421473043842,
+  "floor": 0.08527683995822233,
+  "wfb": 0.11979095443439794,
+  "sigma_head": 0.4340728621928239,
+  "sigma_chest": 2.7452264158681716,
+  "sigma_feet": 1.5540935763553536,
+  "logit_weight_head": 2.8331980923033937,
+  "logit_weight_chest": 1.509784664808394,
+  "logit_weight_feet": 0.0,
+  "logit_weight_generic": -2.7765683785731836,
+  "generic_radius": 29.516727748022568
+}

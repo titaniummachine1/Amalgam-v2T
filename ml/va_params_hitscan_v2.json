@@ -1,0 +1,16 @@
+{
+  "_status": "current default for hitscan; v1 (aimed-only) is va_params_hitscan_v1_aimed_only.json",
+  "_note": "SPSA-tuned stacked silent-aim LLR, hitscan-like hits, incl. generic override component. Produced by ml/va_tune.py (styles: head tight/loose, chest, spikes 3/10/25 deg).",
+  "nu": 4.377995117554144,
+  "kappa": 0.895086214777354,
+  "floor": 0.07274369278221163,
+  "wfb": 0.08573722138827011,
+  "sigma_head": 0.5203277503430304,
+  "sigma_chest": 2.664996932271526,
+  "sigma_feet": 1.367204734274555,
+  "logit_weight_head": 2.003306382493993,
+  "logit_weight_chest": 2.1903915936877034,
+  "logit_weight_feet": 0.0,
+  "logit_weight_generic": -3.5706158959321943,
+  "generic_radius": 29.30853012938791
+}

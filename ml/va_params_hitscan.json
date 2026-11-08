@@ -1,0 +1,14 @@
+{
+  "_note": "SPSA-tuned parameters for the stacked silent-aim LLR, hitscan-like hits only (damage within 2 ticks of the shot). Tuned 2026-11-08 on demo 14-01 against simulated perfect one-tick silent aim (head tight/loose, chest); validated on demos 15-02 and 11-05. Produced by ml/va_tune.py, log dataset/logs/va_tune_hitscan.txt.",
+  "nu": 2.740,
+  "kappa": 1.111,
+  "floor": 0.054,
+  "wfb": 0.133,
+  "sigma_head": 0.561,
+  "sigma_chest": 1.607,
+  "sigma_feet": 1.557,
+  "logit_weight_head": 2.945,
+  "logit_weight_chest": 2.949,
+  "logit_weight_feet": 0.0,
+  "defaults_before_tuning": {"nu": 2.5, "kappa": 1.0, "floor": 0.03, "wfb": 0.5, "sigma_head": 0.4, "sigma_chest": 1.5, "sigma_feet": 1.5, "logit_weight_head": 3.0, "logit_weight_chest": 3.0}
+}

@@ -36,6 +36,7 @@ HI = [8.0, 3.0, 0.30, 1.5, 1.5, 4.0, 6.0, 3.0, 3.0, 1.5, 4.0, 6.0, 3.0, 3.0, 2.0
 THETA0 = [2.5, 1.0, 0.03, 0.5, 0.4, 1.5, 1.5, 3.0, 3.0, 0.4, 1.5, 1.5, 3.0, 3.0, -4.0, 40.0]
 CLASSES = (0,)          # 0 = hitscan-like (damage lands within 2 ticks of the shot); (0, 1) adds projectiles
 GAMMA = 0.0             # personal-inertia exponent on the legit-noise scale (0 = off; set by va_inertia_eval.py)
+SCALE_SOURCE = 'quiet'  # where legit-noise scales are measured: 'quiet' ticks or 'combat' ticks (around damage dealt)
 
 
 # ---------------------------------------------------------------- data
@@ -93,16 +94,42 @@ def shots(d):
     return out
 
 
+def hitscan_damage_ticks(d):
+    """attacker -> set of ticks where he dealt HITSCAN damage (damage within 2 ticks of his last shot)."""
+    out = defaultdict(set)
+    for (a, v, t, f, cls) in shots(d):
+        if cls == 0:
+            out[a].add(t)
+    return out
+
+
+def combat_ticks(d, sid, dmg_by, win=11, skip=2):
+    """Ticks while the player is FIGHTING: within +-win ticks of hitscan damage he dealt, excluding +-skip around
+    each damage tick (where a silent snap would sit), and away from spawns/teleports."""
+    out = set()
+    for t in dmg_by.get(sid, ()):
+        out.update(range(t - win, t + win + 1))
+    for t in dmg_by.get(sid, ()):
+        for k in range(t - skip, t + skip + 1):
+            out.discard(k)
+    return sorted(k for k in out if k in d.ser[sid] and k not in d.near_rs[sid])
+
+
 def scales_from(d):
-    """Raw per-regime (along, across) legit scales from quiet ticks + missed shots (no floor)."""
+    """Raw per-regime (along, across) legit scales (no floor). SCALE_SOURCE = 'quiet' (ordinary ticks + missed
+    shots) or 'combat' (+-11 ticks around hitscan damage the player dealt, the damage tick itself excluded)."""
     acc = defaultdict(lambda: ([], []))
     hurt_by = defaultdict(set)
     for (t, a, v) in d.hurt:
         hurt_by[a].add(t)
+    dmg_by = hitscan_damage_ticks(d) if SCALE_SOURCE == 'combat' else None
     for sid, sd in d.ser.items():
-        cand = [t for t in sorted(sd)[::3] if t not in d.near_ev[sid] and t not in d.near_rs[sid]]
-        miss = [t for t in d.fires.get(sid, []) if not any((t + o) in hurt_by[sid] for o in range(-4, 5))
-                and t not in d.near_rs[sid]]
+        if SCALE_SOURCE == 'combat':
+            cand, miss = combat_ticks(d, sid, dmg_by), []
+        else:
+            cand = [t for t in sorted(sd)[::3] if t not in d.near_ev[sid] and t not in d.near_rs[sid]]
+            miss = [t for t in d.fires.get(sid, []) if not any((t + o) in hurt_by[sid] for o in range(-4, 5))
+                    and t not in d.near_rs[sid]]
         for t in cand + miss:
             r = L.resid(sd, t)
             if r:

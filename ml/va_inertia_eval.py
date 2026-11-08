@@ -33,8 +33,12 @@ def main(argv):
     tr, ho, cur = [], [], None
     import va_llr as L
     print('trajectory model: %s, time-warp +-%g ticks' % (L.TRAJ, L.TWARP))
+    if '--combat' in argv:
+        T.SCALE_SOURCE = 'combat'
+        IN.COMBAT = True
+    print('legit-noise and inertia reference: %s ticks' % T.SCALE_SOURCE)
     for a in argv[1:]:
-        if a.startswith('--traj=') or a.startswith('--amb=') or a.startswith('--twarp='):
+        if a.startswith('--traj=') or a.startswith('--amb=') or a.startswith('--twarp=') or a == '--combat':
             continue
         if a == '--train':
             cur = tr

@@ -124,6 +124,23 @@ Build: `cargo build --release --bin cli --target x86_64-pc-windows-gnu --offline
 
   Next: retune with SPSA for the new model, port to Rust (`silent_aim_llr.rs`), re-export the model.
 
+* Combat reference (user, 2026-11-09): legit-noise scales and inertia measured on ticks within +-11 of HITSCAN
+  damage the player dealt (damage tick +-2 excluded) instead of quiet ticks (`--combat`). Combat motion is jerkier
+  (median |acceleration| still 0.34 vs 0.00, flick 5.9 vs 3.5 deg/tick^2). Detection is the same within noise
+  (holdout 74.1 / 77.1% vs 74.3 / 77.3%) with slightly fewer false alarms at the 0.3% setting (0.14 vs 0.17%);
+  kept as the more principled reference for the Rust port.
+
+## Harm principle (Rust, 2026-11-09)
+
+Only shots that DAMAGED another player can prosecute. A miss can still defend (negative evidence), but its
+positive evidence is multiplied by the GUI parameter `miss_evidence_weight` (default 0). Flicking at walls or at
+nobody is never proof. Each verdict reports `ignored_evidence_from_harmless_misses`; moments carry `harm`.
+Result on 11 MGE demos: PowerPoint (known cheater) still convicted on hits alone (G 20.6 vs 10; 64.5 of his old
+evidence came from misses and is now ignored); the other 58 player-demos innocent, none above G 2; the 5% hit
+self-test still scores G 7.0 (suspicious at the default floor 10).
+
+Rust sources are mirrored in `ml/demo_analysis_addons/` (the demo-analysis folder is not a git repo).
+
 ## Projectiles: perfect-silent check (`va_proj.py`, 2026-11-09)
 
 A projectile aimbot (and pSilent) can fire along an angle the recorded eye angles never show. So instead of

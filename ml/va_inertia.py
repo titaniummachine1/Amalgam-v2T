@@ -19,14 +19,20 @@ MIN_N = 200
 CLAMP = (0.4, 3.0)
 
 
+COMBAT = False          # True: inertia from ticks around damage the player dealt (va_tune.combat_ticks)
+
+
 def accel_samples(d):
-    """-> {player: {regime: [|acc|]}} on ordinary ticks of demo d (va_tune.Demo)."""
+    """-> {player: {regime: [|acc|]}} on ordinary (or combat, if COMBAT) ticks of demo d (va_tune.Demo)."""
+    import va_tune as T
     out = defaultdict(lambda: defaultdict(list))
+    dmg_by = T.hitscan_damage_ticks(d) if COMBAT else None
     for a, sd in d.ser.items():
         near = d.near_ev.get(a, set())
         guard = d.near_rs.get(a, set())
-        for t in sorted(sd)[::2]:
-            if t in near or t in guard:
+        ticks = T.combat_ticks(d, a, dmg_by) if COMBAT else sorted(sd)[::2]
+        for t in ticks:
+            if not COMBAT and (t in near or t in guard):
                 continue
             p0, p1, p2 = sd.get(t - 1), sd.get(t), sd.get(t + 1)
             if p0 is None or p2 is None:

@@ -39,9 +39,15 @@ def spawns_of(ev_path):
     return sp
 
 
+INERTIA_POP = None      # set to va_inertia.population(...) to give every loaded demo personal inertia ratios
+
+
 def demo_lives(csv_path, ev_path, th, S_scales, rng):
     """-> list of lives; life = list of (tick, x_clean, x_fake_or_None)."""
     d = T.load_demo(csv_path, ev_path)
+    if INERTIA_POP is not None:
+        import va_inertia as IN
+        d.inertia = IN.ratios(d, INERTIA_POP)
     sp = spawns_of(ev_path)
     per = defaultdict(list)
     for s in TM.collect_shots(d):

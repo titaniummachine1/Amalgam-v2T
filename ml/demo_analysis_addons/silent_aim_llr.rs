@@ -45,6 +45,19 @@ struct Model {
     hit_lag: u32,
     miss_win: u32,
     near_max: f64,
+    /// v4: smoothing-spline weight rows for sub-tick offsets k = -2..2 (closest point is used); None = polynomial
+    spline: Option<(Vec<i64>, Vec<Vec<f64>>)>,
+    /// v4: personal combat inertia
+    inertia: Option<Inertia>,
+}
+
+struct Inertia {
+    gamma: f64,
+    pop: [f64; 4],
+    clamp: (f64, f64),
+    min_n: usize,
+    win: u32,
+    skip: u32,
 }
 
 fn fv(v: &Value) -> f64 {
@@ -65,14 +78,37 @@ impl Model {
             scales[r] = (fv(&s[0]), fv(&s[1]));
         }
         let e = &m["regime_edges_deg_per_tick"];
-        let arr = |k: &str| -> Vec<f64> { m[k].as_array().unwrap().iter().map(fv).collect() };
+        let arr = |k: &str| -> Vec<f64> { m[k].as_array().map(|a| a.iter().map(fv).collect()).unwrap_or_default() };
+        let spline = m.get("spline").map(|s| {
+            let offs: Vec<i64> = s["offsets"].as_array().unwrap().iter().map(|v| v.as_i64().unwrap()).collect();
+            let rows: Vec<Vec<f64>> = (-2i64..=2)
+                .map(|k| s["rows"][k.to_string()].as_array().unwrap().iter().map(fv).collect())
+                .collect();
+            (offs, rows)
+        });
+        let inertia = m.get("inertia").map(|i| {
+            let mut pop = [0.0; 4];
+            for r in 0..4 {
+                pop[r] = fv(&i["pop_median_accel"][r.to_string()]);
+            }
+            Inertia {
+                gamma: fv(&i["gamma"]),
+                pop,
+                clamp: (fv(&i["clamp"][0]), fv(&i["clamp"][1])),
+                min_n: i["min_samples"].as_u64().unwrap_or(200) as usize,
+                win: i["combat_win"].as_u64().unwrap_or(11) as u32,
+                skip: i["combat_skip"].as_u64().unwrap_or(2) as u32,
+            }
+        });
         Model {
             th,
             scales,
             edges: [fv(&e[0]), fv(&e[1]), fv(&e[2])],
             g: fv(&m["extrap_g"]),
-            poly_offs: m["poly_offsets"].as_array().unwrap().iter().map(|v| v.as_i64().unwrap()).collect(),
+            poly_offs: m["poly_offsets"].as_array().map(|a| a.iter().map(|v| v.as_i64().unwrap()).collect()).unwrap_or_default(),
             poly_w: arr("poly_weights"),
+            spline,
+            inertia,
             z_offs: arr("z_offsets"),
             win: m["window_offsets"].as_array().unwrap().iter().map(|v| v.as_i64().unwrap()).collect(),
             lr_edges: arr("lr_edges"),
@@ -141,6 +177,7 @@ struct ShotGeo {
     reg: usize,
     e: (f64, f64),
     hv: Vec<(f64, f64)>,
+    kin: f64,
 }
 
 struct Shot {
@@ -197,6 +234,7 @@ struct Ctx<'a> {
     m: &'a Model,
     ser: &'a HashMap<u64, HashMap<u32, Ang>>,
     pos: &'a HashMap<u64, HashMap<u32, Pos>>,
+    kin: &'a HashMap<u64, f64>, // personal inertia multiplier (ratio^gamma), 1 if unknown
 }
 
 impl<'a> Ctx<'a> {
@@ -223,16 +261,37 @@ impl<'a> Ctx<'a> {
         let reg = self.regime(vpre.max(vpost));
         let (fy, fp) = self.extrap(pre1, pre3);
         let (by, bp) = self.extrap(post1, post3);
-        // polynomial gap interpolation (offsets exclude 0)
-        let mut sy = 0.0;
-        let mut sp = 0.0;
-        for (o, w) in self.m.poly_offs.iter().zip(self.m.poly_w.iter()) {
-            let a = *sd.get(&((c as i64 + o) as u32))?;
-            sy += w * wrap(a.0 - pre1.0);
-            sp += w * a.1;
-        }
-        let ty = pre1.0 + sy;
-        let tp = sp.clamp(-89.0, 89.0);
+        let (ty, tp) = if let Some((offs, rows)) = &self.m.spline {
+            // v4: smoothing-spline path through the neighbours (the shot tick itself excluded), sampled at sub-tick
+            // offsets -0.5..+0.5 tick; take the point closest to the observed angle (command timing jitter)
+            let mut vals = Vec::with_capacity(offs.len());
+            for o in offs {
+                let a = *sd.get(&((c as i64 + o) as u32))?;
+                vals.push((wrap(a.0 - pre1.0), a.1));
+            }
+            let mut best: Option<(f64, f64, f64)> = None;
+            for row in rows {
+                let sy: f64 = row.iter().zip(vals.iter()).map(|(w, v)| w * v.0).sum();
+                let sp: f64 = row.iter().zip(vals.iter()).map(|(w, v)| w * v.1).sum();
+                let (py, pp) = (pre1.0 + sy, sp.clamp(-89.0, 89.0));
+                let dd = gc(cur.0, cur.1, py, pp);
+                if best.is_none_or(|b| dd < b.0) {
+                    best = Some((dd, py, pp));
+                }
+            }
+            let b = best?;
+            (b.1, b.2)
+        } else {
+            // polynomial gap interpolation (offsets exclude 0)
+            let mut sy = 0.0;
+            let mut sp = 0.0;
+            for (o, w) in self.m.poly_offs.iter().zip(self.m.poly_w.iter()) {
+                let a = *sd.get(&((c as i64 + o) as u32))?;
+                sy += w * wrap(a.0 - pre1.0);
+                sp += w * a.1;
+            }
+            (pre1.0 + sy, sp.clamp(-89.0, 89.0))
+        };
         let e = tan(wrap(cur.0 - ty), cur.1 - tp, tp);
         let u = tan(wrap(post1.0 - pre1.0) / 2.0, (post1.1 - pre1.1) / 2.0, tp);
         let un = u.0.hypot(u.1);
@@ -266,7 +325,8 @@ impl<'a> Ctx<'a> {
                         tan(wrap(hy - ty), hp - tp, tp)
                     })
                     .collect();
-                out.push(ShotGeo { ep: e.0 * uh.0 + e.1 * uh.1, en: e.0 * nh.0 + e.1 * nh.1, dfb, reg, e, hv });
+                let kin = self.kin.get(&a).copied().unwrap_or(1.0);
+                out.push(ShotGeo { ep: e.0 * uh.0 + e.1 * uh.1, en: e.0 * nh.0 + e.1 * nh.1, dfb, reg, e, hv, kin });
             }
         }
         out
@@ -291,8 +351,8 @@ impl<'a> Ctx<'a> {
         let mut best = (f64::MIN, 0usize);
         for (i, g) in rec.iter().enumerate() {
             let (s_al, s_ac) = self.m.scales[g.reg];
-            let sp = floor.max(kappa * s_al).hypot(wfb * g.dfb);
-            let sn = floor.max(kappa * s_ac).hypot(wfb * g.dfb);
+            let sp = floor.max(kappa * s_al * g.kin).hypot(wfb * g.dfb);
+            let sn = floor.max(kappa * s_ac * g.kin).hypot(wfb * g.dfb);
             let l0 = logt(g.ep, sp) + logt(g.en, sn);
             let mut terms: Vec<f64> = (0..3)
                 .map(|k| {
@@ -465,6 +525,73 @@ impl<'a> CheatAlgorithm<'a> for SilentAimLLR {
             }
         }
         let guarded = |a: &u64, t: u32| guard.get(a).is_some_and(|g| g.contains(&t));
+        // v4 personal combat inertia: each player's median angular acceleration per speed regime on COMBAT ticks
+        // (+-win ticks around hitscan-like damage he dealt, +-skip around each damage tick excluded), relative to
+        // the population; multiplier = clamp(median over regimes)^gamma. Mirrors ml/va_inertia.py (COMBAT=True).
+        let mut kin: HashMap<u64, f64> = HashMap::new();
+        if let Some(inr) = &m.inertia {
+            let mut dmg: HashMap<u64, HashSet<u32>> = HashMap::new();
+            let mut seen_d = HashSet::new();
+            for (t, a, v) in &self.hurt {
+                let (Some(fs), Some(sa)) = (self.fires.get(a), self.ser.get(a)) else { continue };
+                if !self.ser.contains_key(v) {
+                    continue;
+                }
+                let i = fs.partition_point(|x| *x <= *t);
+                if i == 0 || t - fs[i - 1] > 90 {
+                    continue;
+                }
+                let f = fs[i - 1];
+                if !seen_d.insert((*a, f, *v)) || guarded(a, f) || !sa.contains_key(&f) || !self.pos.get(v).is_some_and(|p| p.contains_key(t)) {
+                    continue;
+                }
+                if t - f <= m.hit_lag {
+                    dmg.entry(*a).or_default().insert(*t);
+                }
+            }
+            for (a, ts) in &dmg {
+                let sd = &self.ser[a];
+                let mut ticks: HashSet<u32> = HashSet::new();
+                for t in ts {
+                    for k in t.saturating_sub(inr.win)..=t + inr.win {
+                        ticks.insert(k);
+                    }
+                }
+                for t in ts {
+                    for k in t.saturating_sub(inr.skip)..=t + inr.skip {
+                        ticks.remove(&k);
+                    }
+                }
+                let mut per: [Vec<f64>; 4] = Default::default();
+                for t in ticks {
+                    if t == 0 || !sd.contains_key(&t) || guarded(a, t) {
+                        continue;
+                    }
+                    let (Some(p0), Some(p1), Some(p2)) = (sd.get(&(t - 1)), sd.get(&t), sd.get(&(t + 1))) else { continue };
+                    let dy = if wrap(p2.0 - p0.0).abs() < 90.0 { wrap(p2.0 - 2.0 * p1.0 + p0.0) } else { 0.0 };
+                    let d2 = tan(dy, p2.1 - 2.0 * p1.1 + p0.1, p1.1);
+                    let v = gc(p0.0, p0.1, p2.0, p2.1) / 2.0;
+                    let e = m.edges;
+                    let r = if v < e[0] { 0 } else if v < e[1] { 1 } else if v < e[2] { 2 } else { 3 };
+                    per[r].push(d2.0.hypot(d2.1));
+                }
+                let mut rs: Vec<f64> = Vec::new();
+                for r in 0..4 {
+                    if per[r].len() >= inr.min_n && inr.pop[r] > 1e-6 {
+                        per[r].sort_by(|x, y| x.partial_cmp(y).unwrap());
+                        let med = per[r][per[r].len() / 2];
+                        if med > 1e-6 {
+                            rs.push(med / inr.pop[r]);
+                        }
+                    }
+                }
+                if !rs.is_empty() {
+                    rs.sort_by(|x, y| x.partial_cmp(y).unwrap());
+                    let ratio = rs[rs.len() / 2].clamp(inr.clamp.0, inr.clamp.1);
+                    kin.insert(*a, ratio.powf(inr.gamma));
+                }
+            }
+        }
         let hitscan_only = std::env::var("SILENT_AIM_ALL_WEAPONS").is_err();
         // weapon held on the shot tick (looks back a few ticks: the weapon prop is only sent when it changes)
         let hitscan_at = |a: &u64, f: u32| -> bool {
@@ -507,7 +634,7 @@ impl<'a> CheatAlgorithm<'a> for SilentAimLLR {
                 }
             }
         }
-        let ctx = Ctx { m: &m, ser: &self.ser, pos: &self.pos };
+        let ctx = Ctx { m: &m, ser: &self.ser, pos: &self.pos, kin: &kin };
         let mut shots: HashMap<u64, Vec<Shot>> = HashMap::new();
         let mut hurt_by: HashMap<u64, HashSet<u32>> = HashMap::new();
         for (t, a, _) in &self.hurt {

@@ -12,6 +12,8 @@ import math
 import sys
 from collections import defaultdict
 
+MISS_WEIGHT = 0.0   # same as the GUI parameter miss_evidence_weight (harm principle)
+
 
 def thresholds(model, n):
     v = model['verdict']
@@ -35,7 +37,10 @@ def main(argv):
         parts = p.replace('\\', '/').split('/')
         tag = parts[-3] if len(parts) >= 3 and parts[-2] == 'output' else parts[-2]   # <demo>/output/silent_aim_shots.csv
         for r in csv.DictReader(open(p)):
-            per[r['player']].append(float(r['log_lr']))
+            l = float(r['log_lr'])
+            if r['kind'] == 'miss' and l > 0:
+                l *= MISS_WEIGHT          # harm principle: a shot that damaged nobody cannot prosecute
+            per[r['player']].append(l)
             demos[r['player']].add(tag)
     print('%-18s %6s %5s | %-34s %6s %6s %8s %8s %9s' % ('player', 'demos', 'shots', 'season verdict', 'risk%', 'G', 'pi_hat', 'for', 'against'))
     rows = []

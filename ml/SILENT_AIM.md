@@ -130,6 +130,22 @@ Build: `cargo build --release --bin cli --target x86_64-pc-windows-gnu --offline
   (holdout 74.1 / 77.1% vs 74.3 / 77.3%) with slightly fewer false alarms at the 0.3% setting (0.14 vs 0.17%);
   kept as the more principled reference for the Rust port.
 
+## Model v4 in the GUI/CLI (2026-11-09)
+
+The Rust `silent_aim` algorithm now runs model v4 (`models/silent_aim_model.json` = `ml/silent_aim_model_v4.json`,
+exported by `ml/va_export2.py --traj=acc_3_0.3 --twarp=0.5`):
+smoothing-spline counterfactual sampled at 5 sub-tick offsets (-0.5..+0.5 tick, closest point kept), legit-noise
+scales measured on combat ticks, personal combat inertia (ratio^0.5), likelihood table and verdict thresholds
+recalibrated (suspicious G >= 2.32, cheater G >= 5.30, GUI floor `min_cheater_G` 10 still applies), harm principle.
+The previous model is kept as `silent_aim_model_v3_poly.json` (the code falls back to the polynomial if a model file
+has no `spline` section).
+
+* Parity: Rust vs Python on demo 15-02, 3,951 hitscan shots, max |difference| 1.7e-4.
+* Speed: 17-min demo 0.6 s, all 11 MGE demos (~9 h) 16 s.
+* 11 MGE demos: PowerPoint (known cheater) convicted G 19.1; the other 58 player-demos innocent; season (26 players
+  with >= 30 hitscan shots, `va_season_merge.py`, harm rule applied): 25 innocent, 1 convicted.
+* Self-test on demo 15-02: 5% of one player's hits snapped -> G 7.5 (v3: 7.0); 2% -> G 2.2.
+
 ## Combat motion statistics and empirical legit model (2026-11-09, `va_combat_stats.py`)
 
 Combat ticks (+-11 around hitscan damage, damage tick +-2 excluded), 4 train demos, ~62k ticks. Spline residual

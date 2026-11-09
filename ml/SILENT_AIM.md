@@ -18,7 +18,8 @@ beyond what clean play produces (court model), and only then are his individual 
 
 | path | content |
 |---|---|
-| `demos/` | complete 66 Hz MGE demos (11 usable, ~9 h; `12-56` is truncated) |
+| `demos/` | Brygada Graczy 66 Hz MGE demos: 30 files, 25 usable (~14.7 h; `12-56` truncated, 4 empty-server files skipped). Brygada's listing is exhausted as of 2026-11-09 (it keeps ~2 days). |
+| `demostf/` | 66 Hz MGE demos from demos.tf (serveme, QuickServer, other servers; other players): an independent test set, same layout (`demos/ csv/ events/ verdicts/`). Never used for tuning. 40 demos, 30.2 h (2020-2026), v4 verdicts 2026-11-09: 168 player-demos innocent; season merge 154 players, 0 suspicious, 0 convicted. |
 | `csv/`, `events/` | per-tick view angles + positions, and hurt/fire/spawn/teleport events per demo |
 | `silent_eval/2fort`, `silent_eval/orange` | 22 Hz demos (every 3rd tick recorded). NOT used: a one-tick snap is invisible 2/3 of the time. Kept apart from the movement-simulation training data. |
 | `verdicts/<demo>/` | Rust detector output per demo (`detections.json`, `output/silent_aim_shots.csv`) |
@@ -27,6 +28,18 @@ beyond what clean play produces (court model), and only then are his individual 
 Build/refresh: `powershell -File ml\va_fetch.ps1 -Server tfmge -Count N -Dest dataset\incoming_mge` then
 `powershell -File ml\va_build_dataset.ps1 -Src dataset\incoming_mge`.
 Tick rate check: demo header `frames/s` must be ~66.7 (see `dataset/silent_eval/README.md`).
+
+Sources at 66 frames/s (header probe = 1,200-byte range request, `frames / playback_time`, checked 2026-11-09):
+- Brygada `tfmge` only. All other Brygada servers (`tf2fort`, `tforange`, `tfcrits`) record 22.2 frames/s; `tfboss`,
+  `tfcasual`, `tfcrazy`, `tfjb` and `tftrade` list nothing.
+- demos.tf: serveme.tf, UGC and league uploads are 66.7 frames/s; TF2-QuickServer uploads are 25-33 frames/s. The API
+  `map=` filter works but filenames lie (an "auto-...-pl_upward" file can be an MGE map), so
+  `ml\va_fetch_demostf.ps1` checks the header frame rate AND the header map name before downloading.
+  `powershell -File ml\va_fetch_demostf.ps1 -Count 40 -MaxMB 120` then
+  `powershell -File ml\va_build_dataset.ps1 -Src dataset\demostf\incoming -Root dataset\demostf -MinBytesPerTick 10`
+  and `powershell -File ml\va_run_verdicts.ps1 -Root dataset\demostf`; table: `python ml\va_verdict_table.py dataset\demostf\verdicts`.
+- Some players' angles change only every 2nd tick (client fps / cmdrate) even in 66 Hz demos. That is a property of
+  the player, not of the recording.
 
 ## Scripts (`ml/`)
 
